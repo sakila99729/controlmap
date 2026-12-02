@@ -89,12 +89,12 @@ jobs:
           password: ${{ secrets.SSH_PASSWORD }}
           port: ${{ secrets.SSH_PORT  }}
           source: "deploy-bundle.tar.gz"
-          target: ${{ secrets.DEPLOY_PATH || '/home/nodeapplication' }}
+          target: ${{ secrets.DEPLOY_PATH || '/home/nodeapplication/controlmap' }}
 
       - name: Extract build & restart PM2
         uses: appleboy/ssh-action@v1.2.0
         env:
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/home/nodeapplication' }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/home/nodeapplication/controlmap' }}
         with:
           host: ${{ secrets.SSH_HOST  }}
           username: ${{ secrets.SSH_USERNAME  }}
