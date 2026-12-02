@@ -1,0 +1,127 @@
+name: CI/CD - Test, Build & PM2 Restart
+
+on:
+  push:
+    branches:
+      - development
+  pull_request:
+    branches:
+      - development
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/development' }}
+
+jobs:
+  test-and-build:
+    name: Lint, Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run linter
+        run: npm run lint
+
+      - name: Run tests
+        env:
+          NODE_ENV: test
+          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-test-jwt-secret-key-min-32-chars-2026' }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/controlmap_test' }}
+        run: npm test -- --ci
+
+      - name: Build Next.js application
+        env:
+          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL || '/api' }}
+        run: npm run build
+
+      - name: Package build artifacts
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/development'
+        run: |
+          rm -rf .next/cache
+          tar -czf deploy-bundle.tar.gz \
+            .next \
+            public \
+            scripts \
+            cronjob \
+            package.json \
+            package-lock.json \
+            next.config.ts \
+            tsconfig.json \
+            ecosystem.config.cjs
+
+      - name: Upload build bundle
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/development'
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-bundle
+          path: deploy-bundle.tar.gz
+          retention-days: 1
+
+  deploy:
+    name: Copy Build & Restart PM2
+    needs: test-and-build
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/development'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download build bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: deploy-bundle
+
+      - name: Copy build bundle to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST  }}
+          username: ${{ secrets.SSH_USERNAME  }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: ${{ secrets.SSH_PORT  }}
+          source: "deploy-bundle.tar.gz"
+          target: ${{ secrets.DEPLOY_PATH || '/home/nodeapplication' }}
+
+      - name: Extract build & restart PM2
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/home/nodeapplication' }}
+        with:
+          host: ${{ secrets.SSH_HOST  }}
+          username: ${{ secrets.SSH_USERNAME  }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: ${{ secrets.SSH_PORT  }}
+          envs: DEPLOY_PATH
+          script: |
+            set -euo pipefail
+
+            # Load NVM / Node 26 / PM2 in non-interactive SSH shells if present
+            export NVM_DIR="$HOME/.nvm"
+            [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+            export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+
+            mkdir -p "$DEPLOY_PATH"
+            cd "$DEPLOY_PATH"
+
+            rm -rf .next
+            tar -xzf deploy-bundle.tar.gz
+            rm -f deploy-bundle.tar.gz
+
+            npm ci --omit=dev
+
+            if pm2 describe controlmap-frontend > /dev/null 2>&1; then
+              pm2 restart ecosystem.config.cjs --update-env
+            else
+              pm2 start ecosystem.config.cjs
+            fi
+
+            pm2 save
