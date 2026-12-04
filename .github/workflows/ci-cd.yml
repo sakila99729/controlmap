@@ -40,8 +40,10 @@ jobs:
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/development'
         run: |
           rm -rf .next/cache
+          npm ci --omit=dev
           tar -czf deploy-bundle.tar.gz \
             .next \
+            node_modules \
             public \
             scripts \
             cronjob \
@@ -102,11 +104,9 @@ jobs:
             mkdir -p "$DEPLOY_PATH"
             cd "$DEPLOY_PATH"
 
-            rm -rf .next
+            rm -rf .next node_modules
             tar -xzf /tmp/deploy-bundle.tar.gz
             rm -f /tmp/deploy-bundle.tar.gz
-
-            npm ci --omit=dev
 
             if pm2 describe controlmap-frontend > /dev/null 2>&1; then
               pm2 restart ecosystem.config.cjs --update-env
